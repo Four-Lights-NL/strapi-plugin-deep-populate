@@ -39,7 +39,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.5.1",
     "@strapi/database": "5.53.0",
-    "@strapi/sdk-plugin": "^5.3.2",
+    "@strapi/sdk-plugin": "^6.1.1",
     "@strapi/strapi": "5.53.0",
     "@strapi/typescript-utils": "5.53.0",
     "@strapi/utils": "5.53.0",
