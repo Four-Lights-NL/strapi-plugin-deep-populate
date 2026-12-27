@@ -319,6 +319,19 @@ describe("cache invalidation", () => {
       expect(await findEntries("unrelated")).toHaveLength(5)
     })
 
+    it("should report a deleted count mismatch once, with the total across batches", async () => {
+      await seedEntries("count-mismatch", 450)
+      const deleteMany = strapi.db.entityManager.deleteMany.bind(strapi.db.entityManager)
+      deleteSpy.mockImplementationOnce(async (params) => ({ count: (await deleteMany(cacheUid, params)).count - 1 }))
+      const errorSpy = vitest.spyOn(console, "error").mockImplementation(() => {})
+
+      await refreshDependents("count-mismatch")
+      const errors = errorSpy.mock.calls
+      errorSpy.mockRestore()
+
+      expect(errors).toEqual([["Deleted count 449 does not match entries count 450"]])
+    })
+
     it("should only delete dependents with the requested status", async () => {
       await seedEntries("shared-footer", 3, "draft")
       await seedEntries("shared-footer", 3, "published")
