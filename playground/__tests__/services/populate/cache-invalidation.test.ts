@@ -304,6 +304,7 @@ describe("cache invalidation", () => {
         return result
       })
       const errorSpy = vitest.spyOn(console, "error")
+      onTestFinished(() => errorSpy.mockRestore())
 
       await refreshDependents("shared-header")
 
@@ -313,7 +314,6 @@ describe("cache invalidation", () => {
       expect(maxRunning).toBe(1)
       // The deleted count is compared with the total, not per batch
       expect(errorSpy).not.toHaveBeenCalled()
-      errorSpy.mockRestore()
 
       expect(await findEntries("shared-header")).toHaveLength(0)
       expect(await findEntries("unrelated")).toHaveLength(5)
@@ -324,12 +324,11 @@ describe("cache invalidation", () => {
       const deleteMany = strapi.db.entityManager.deleteMany.bind(strapi.db.entityManager)
       deleteSpy.mockImplementationOnce(async (params) => ({ count: (await deleteMany(cacheUid, params)).count - 1 }))
       const errorSpy = vitest.spyOn(console, "error").mockImplementation(() => {})
+      onTestFinished(() => errorSpy.mockRestore())
 
       await refreshDependents("count-mismatch")
-      const errors = errorSpy.mock.calls
-      errorSpy.mockRestore()
 
-      expect(errors).toEqual([["Deleted count 449 does not match entries count 450"]])
+      expect(errorSpy.mock.calls).toEqual([["Deleted count 449 does not match entries count 450"]])
     })
 
     it("should only delete dependents with the requested status", async () => {
@@ -368,9 +367,9 @@ describe("cache invalidation", () => {
       const warmSpy = vitest
         .spyOn(strapi.service("plugin::deep-populate.populate"), "get")
         .mockImplementation(async () => remainingAtWarm.push((await findEntries("warmed")).length))
+      onTestFinished(() => warmSpy.mockRestore())
 
       await refreshDependents("warmed")
-      warmSpy.mockRestore()
 
       expect(deleteSpy).toHaveBeenCalledTimes(2)
       expect(remainingAtWarm).toEqual(Array(201).fill(0))
