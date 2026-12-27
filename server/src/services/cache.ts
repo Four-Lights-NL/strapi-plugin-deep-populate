@@ -1,5 +1,6 @@
 import type { Core, Modules } from "@strapi/strapi"
 
+import chunk from "lodash/chunk"
 import get from "lodash/get"
 import isEmpty from "lodash/isEmpty"
 import isEqual from "lodash/isEqual"
@@ -14,6 +15,8 @@ import { getConfig } from "./deep-populate/utils"
 
 type SetPopulateParams = PopulateParams &
   Modules.Documents.Params.Pick<PopulateParams["contentType"], "populate"> & { dependencies: string[] }
+
+const DELETE_BATCH_SIZE = 200
 
 const isEqualConfig = (lhs: object, rhs: object) => {
   const cleanedLhs = JSON.parse(JSON.stringify(lhs))
@@ -93,15 +96,20 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
     // Filter on requested status
     if (status !== undefined) entries = entries.filter((entry) => entry.params.status === status)
 
-    // Delete the cached entries
-    const deleted = await strapi.db.query("plugin::deep-populate.cache").deleteMany({
-      where: {
-        documentId: { $in: entries.map((x) => x.documentId) },
-      },
-    })
+    // Delete the cached entries by primary key in sequential batches. With one large delete, MySQL can choose a full
+    // table scan, which locks every scanned row until the surrounding transaction ends.
+    let deletedCount = 0
+    for (const batch of chunk(entries, DELETE_BATCH_SIZE)) {
+      const deleted = await strapi.db.query("plugin::deep-populate.cache").deleteMany({
+        where: {
+          id: { $in: batch.map((x) => x.id) },
+        },
+      })
+      deletedCount += deleted.count
+    }
 
-    if (deleted.count !== entries.length)
-      console.error(`Deleted count ${deleted.count} does not match entries count ${entries.length}`)
+    if (deletedCount !== entries.length)
+      console.error(`Deleted count ${deletedCount} does not match entries count ${entries.length}`)
 
     const { cacheOptions } = strapi.config.get("plugin::deep-populate") as Config
     if (cacheOptions?.warmOnWrite !== true) return

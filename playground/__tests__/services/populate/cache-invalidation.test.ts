@@ -14,6 +14,7 @@ describe("cache invalidation", () => {
   let configContentTypes: Partial<Record<UID.ContentType | "*", any>>
   let omitEmpty: boolean | undefined
   let localizations: boolean | undefined
+  let cacheOptions: { warmOnWrite?: boolean } | undefined
 
   beforeAll(async () => {
     await setupStrapi()
@@ -35,6 +36,7 @@ describe("cache invalidation", () => {
           localizations,
           omitEmpty,
           contentTypes: configContentTypes,
+          cacheOptions,
         }
       }
       return originalConfigGet.call(strapi.config, key, defaultValue)
@@ -255,5 +257,122 @@ describe("cache invalidation", () => {
     // Verify localizations is not populated
     expect(doc2).not.toHaveProperty("localizations")
     expect(doc2).toHaveProperty("image", null)
+  })
+
+  describe("refreshDependents", () => {
+    const cacheUid = "plugin::deep-populate.cache" as const
+    let deleteSpy: ReturnType<typeof vitest.spyOn>
+
+    const seedEntries = (dependency: string, count: number, status: "draft" | "published" = "published") =>
+      strapi.db.query(cacheUid).createMany({
+        data: Array.from({ length: count }, (_, i) => {
+          const documentId = `${dependency}-${status}-${i}`
+          return {
+            documentId,
+            hash: documentId,
+            params: { contentType, documentId, status },
+            dependencies: `${contentType},${dependency}`,
+          }
+        }),
+      })
+    const findEntries = (dependency: string) =>
+      strapi.db.query(cacheUid).findMany({ where: { dependencies: { $contains: dependency } } })
+    const refreshDependents = (dependency: string, status?: "draft" | "published") =>
+      strapi.service("plugin::deep-populate.cache").refreshDependents(dependency, status)
+
+    beforeEach(() => {
+      deleteSpy = vitest.spyOn(strapi.db.query(cacheUid), "deleteMany")
+    })
+
+    afterEach(() => {
+      deleteSpy.mockRestore()
+      cacheOptions = undefined
+    })
+
+    it("should delete all dependents by id in sequential batches", async () => {
+      await seedEntries("shared-header", 450)
+      await seedEntries("unrelated", 5)
+      const ids = (await findEntries("shared-header")).map(({ id }) => id)
+
+      const deleteMany = strapi.db.entityManager.deleteMany.bind(strapi.db.entityManager)
+      let running = 0
+      let maxRunning = 0
+      deleteSpy.mockImplementation(async (params) => {
+        maxRunning = Math.max(maxRunning, ++running)
+        const result = await deleteMany(cacheUid, params)
+        running--
+        return result
+      })
+      const errorSpy = vitest.spyOn(console, "error")
+      onTestFinished(() => errorSpy.mockRestore())
+
+      await refreshDependents("shared-header")
+
+      const batches = deleteSpy.mock.calls.map(([{ where }]) => where.id?.$in ?? [])
+      expect(batches.map((batch) => batch.length)).toEqual([200, 200, 50])
+      expect(new Set(batches.flat())).toEqual(new Set(ids))
+      expect(maxRunning).toBe(1)
+      // The deleted count is compared with the total, not per batch
+      expect(errorSpy).not.toHaveBeenCalled()
+
+      expect(await findEntries("shared-header")).toHaveLength(0)
+      expect(await findEntries("unrelated")).toHaveLength(5)
+    })
+
+    it("should report a deleted count mismatch once, with the total across batches", async () => {
+      await seedEntries("count-mismatch", 450)
+      const deleteMany = strapi.db.entityManager.deleteMany.bind(strapi.db.entityManager)
+      deleteSpy.mockImplementationOnce(async (params) => ({ count: (await deleteMany(cacheUid, params)).count - 1 }))
+      const errorSpy = vitest.spyOn(console, "error").mockImplementation(() => {})
+      onTestFinished(() => errorSpy.mockRestore())
+
+      await refreshDependents("count-mismatch")
+
+      expect(errorSpy.mock.calls).toEqual([["Deleted count 449 does not match entries count 450"]])
+    })
+
+    it("should only delete dependents with the requested status", async () => {
+      await seedEntries("shared-footer", 3, "draft")
+      await seedEntries("shared-footer", 3, "published")
+
+      await refreshDependents("shared-footer", "draft")
+
+      const remaining = await findEntries("shared-footer")
+      expect(remaining.map(({ params }) => params.status)).toEqual(["published", "published", "published"])
+    })
+
+    it("should not fail without dependents", async () => {
+      await expect(refreshDependents("no-dependents")).resolves.toBeUndefined()
+    })
+
+    it("should propagate a failing batch so the surrounding transaction rolls back", async () => {
+      await seedEntries("failing-batch", 450)
+      const deleteMany = strapi.db.entityManager.deleteMany.bind(strapi.db.entityManager)
+      deleteSpy
+        .mockImplementationOnce((params) => deleteMany(cacheUid, params))
+        .mockRejectedValueOnce(new Error("Lock wait timeout exceeded"))
+
+      await expect(strapi.db.transaction(() => refreshDependents("failing-batch"))).rejects.toThrow(
+        "Lock wait timeout exceeded",
+      )
+
+      expect(deleteSpy).toHaveBeenCalledTimes(2)
+      expect(await findEntries("failing-batch")).toHaveLength(450)
+    })
+
+    it("should warm dependents only after all batches are deleted", async () => {
+      cacheOptions = { warmOnWrite: true }
+      await seedEntries("warmed", 201)
+      const remainingAtWarm: number[] = []
+      const warmSpy = vitest
+        .spyOn(strapi.service("plugin::deep-populate.populate"), "get")
+        .mockImplementation(async () => remainingAtWarm.push((await findEntries("warmed")).length))
+      onTestFinished(() => warmSpy.mockRestore())
+
+      await refreshDependents("warmed")
+
+      expect(deleteSpy).toHaveBeenCalledTimes(2)
+      expect(remainingAtWarm).toEqual(Array(201).fill(0))
+    })
   })
 })
