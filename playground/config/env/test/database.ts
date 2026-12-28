@@ -1,11 +1,20 @@
 import path from "node:path"
 
+// The tests use SQLite, unless a disposable MySQL database is passed explicitly. They change and empty its tables, so
+// the `DATABASE_*` variables do not enable it, and its name has to end with `_test`.
+const getMysqlDatabase = (env) => {
+  const database = env("TEST_MYSQL_DATABASE")
+  if (database && !database.endsWith("_test"))
+    throw new Error(
+      `TEST_MYSQL_DATABASE must be a disposable database with a name ending in "_test", got "${database}"`,
+    )
+  return database
+}
+
 module.exports = ({ env }) => ({
   runMigrations: false,
   forceMigrations: false,
-  // The tests use SQLite, unless a disposable MySQL database is passed explicitly. The `DATABASE_*` variables are
-  // ignored on purpose, so the tests can never run against (and empty) a development database.
-  connection: env("TEST_MYSQL_DATABASE")
+  connection: getMysqlDatabase(env)
     ? {
         client: "mysql",
         connection: {

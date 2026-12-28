@@ -2,7 +2,7 @@ import { setupStrapi, strapi, teardownStrapi } from "../../helpers/strapi"
 
 /**
  * Checks on a real MySQL that invalidating many dependents does not block unrelated cache writes.
- * Skipped unless a disposable database is passed. The cache table in it is emptied:
+ * Skipped unless a disposable database is passed, with a name ending in `_test`. The cache table in it is emptied:
  *
  *   docker run --rm -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=deep_populate_test mysql:8.4
  *   TEST_MYSQL_DATABASE=deep_populate_test TEST_MYSQL_PASSWORD=test npx vitest run cache-locking
