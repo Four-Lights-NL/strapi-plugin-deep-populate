@@ -41,6 +41,44 @@ jobs:
       - name: Biome CI
         run: npm run ci
 
+  # SQLite cannot show which rows MySQL locks, so the cache locking test needs a real MySQL.
+  mysql:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: deep_populate_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Prepare
+        uses: ./.github/actions/prepare
+
+      - name: Build
+        run: npm run build
+
+      - name: Prepare playground
+        run: npm run playground:install
+
+      - name: Cache locking test
+        run: npx vitest run cache-locking
+        env:
+          TEST_MYSQL_DATABASE: deep_populate_test
+          TEST_MYSQL_PASSWORD: test
+
   # The fix for #156 must work across the whole supported `@strapi/strapi` ^5 range, not just the
   # version this repo happens to pin. 5.52.3 is the last release before the content API started
   # passing the request auth into populate sanitization, and 5.61.0 is the version from the report.
